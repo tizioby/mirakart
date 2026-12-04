@@ -13,8 +13,8 @@
   <link rel="icon" href="icon-192.png">
   <title>Mira Kart</title>
   <style>
-    html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #0b1220; overflow: hidden; overscroll-behavior: none; touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
-    #unity-canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; background: #0b1220; touch-action: none; }
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; height: -webkit-fill-available; background: #0b1220; overflow: hidden; overscroll-behavior: none; touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+    #unity-canvas { position: fixed; left: 0; top: 0; width: 100vw; height: 100vh; height: 100dvh; display: block; background: #0b1220; touch-action: none; }
     #loader { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; background: linear-gradient(#0b1220, #2a1608); color: #fff; font-family: "Arial Narrow", Impact, sans-serif; text-align: center; z-index: 5; }
     #loader h1 { margin: 0; font-size: 12vmin; letter-spacing: 0.04em; color: #ff8a1f; text-shadow: 0 0.6vmin 0 #000; }
     #loader p { margin: 1.2vmin 0 3vmin; font-size: 3.6vmin; color: #ffd24a; letter-spacing: 0.12em; }
@@ -57,6 +57,17 @@
     createUnityInstance(canvas, config, function (p) { fill.style.width = Math.round(p * 100) + "%"; })
       .then(function (inst) { document.querySelector("#loader").style.display = "none"; window.unityInstance = inst; })
       .catch(function (m) { hint.textContent = "Errore di caricamento: " + m; });
+    // iPhone: la barra di Safari cambia l'altezza visibile; si adatta il canvas alla finestra reale
+    function fitCanvas() {
+      var w = window.innerWidth, h = window.innerHeight;
+      canvas.style.width = w + "px";
+      canvas.style.height = h + "px";
+    }
+    fitCanvas();
+    function refit() { fitCanvas(); setTimeout(function () { fitCanvas(); window.dispatchEvent(new Event("resize")); }, 250); setTimeout(fitCanvas, 800); }
+    window.addEventListener("resize", fitCanvas);
+    window.addEventListener("orientationchange", refit);
+    if (window.visualViewport) window.visualViewport.addEventListener("resize", fitCanvas);
     document.addEventListener("touchmove", function (e) { e.preventDefault(); }, { passive: false });
     document.addEventListener("gesturestart", function (e) { e.preventDefault(); });
     if ("serviceWorker" in navigator) window.addEventListener("load", function () { navigator.serviceWorker.register("sw.js").catch(function () {}); });

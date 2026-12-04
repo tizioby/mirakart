@@ -1,5 +1,5 @@
 // Mira Kart: cache per giocare anche offline. Serve dalla cache e intanto aggiorna in background.
-const CACHE = "mirakart-v1";
+const CACHE = "mirakart-v2";
 self.addEventListener("install", (e) => { self.skipWaiting(); });
 self.addEventListener("activate", (e) => { e.waitUntil(self.clients.claim()); });
 self.addEventListener("fetch", (e) => {
