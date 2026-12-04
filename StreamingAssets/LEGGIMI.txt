@@ -1,0 +1,2 @@
+Metti qui il file mira.osm (menu Mira Kart > 2. Scarica la mappa di Mira).
+Senza questo file il gioco usa una mappa di prova.
