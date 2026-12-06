@@ -90,7 +90,7 @@ function cleanProfile(p) {
     level: num(p.level, 1, 60), xp: num(p.xp, 0, 1e7), title: str(p.title, 40),
     races: num(p.races, 0, 1e6), wins: num(p.wins, 0, 1e6), cups: num(p.cups, 0, 1e6), cupGold: num(p.cupGold, 0, 1e6),
     deliveries: num(p.deliveries, 0, 1e6), rating: num(p.rating * 10, 0, 50) / 10, busRuns: num(p.busRuns, 0, 1e6), places: num(p.places, 0, 1e4),
-    ch: str(p.ch, 24), tr: str(p.tr, 24), liveries: num(p.liveries, 0, 50),
+    ch: str(p.ch, 24), tr: str(p.tr, 24), liveries: num(p.liveries, 0, 50), fav: str(p.fav, 24), col: num(p.col, 0, 7),
     records: [], gp: [], skins: [], vehicles: [], chars: [],
   };
   for (const r of Array.isArray(p.records) ? p.records.slice(0, 60) : []) out.records.push({ t: str(r.t, 24), ms: num(r.ms, 0, 36000000) });
@@ -100,7 +100,7 @@ function cleanProfile(p) {
 }
 function publicUser(u, withFriends) {
   const o = { name: u.name, profile: u.profile || cleanProfile({}), seen: u.seen || 0 };
-  if (withFriends) o.friends = (u.friends || []).map((id) => users.get(id)).filter(Boolean).map((f) => ({ name: f.name, level: (f.profile || {}).level || 1, title: (f.profile || {}).title || "" }));
+  if (withFriends) o.friends = (u.friends || []).map((id) => users.get(id)).filter(Boolean).map((f) => ({ name: f.name, level: (f.profile || {}).level || 1, title: (f.profile || {}).title || "", fav: (f.profile || {}).fav || "", col: (f.profile || {}).col || 0 }));
   return o;
 }
 function authed(body) {
@@ -196,13 +196,13 @@ function route_(req, res, ip, url, route, body) {
     const key = { level: (p) => p.level * 1e7 + p.xp, wins: (p) => p.wins, deliveries: (p) => p.deliveries, bus: (p) => p.busRuns, cups: (p) => p.cupGold }[by] || ((p) => p.level * 1e7 + p.xp);
     const list = [...users.values()].map((u) => ({ name: u.name, profile: u.profile || cleanProfile({}) }));
     list.sort((a, b) => key(b.profile) - key(a.profile));
-    return sendJson(res, 200, { list: list.slice(0, 50).map((x) => ({ name: x.name, level: x.profile.level, title: x.profile.title, xp: x.profile.xp, wins: x.profile.wins, deliveries: x.profile.deliveries, busRuns: x.profile.busRuns, cupGold: x.profile.cupGold })) });
+    return sendJson(res, 200, { list: list.slice(0, 50).map((x) => ({ name: x.name, level: x.profile.level, title: x.profile.title, xp: x.profile.xp, wins: x.profile.wins, deliveries: x.profile.deliveries, busRuns: x.profile.busRuns, cupGold: x.profile.cupGold, fav: x.profile.fav || "", col: x.profile.col || 0 })) });
   }
   if (route === "/api/search" && req.method === "GET") {
     const q = String(url.searchParams.get("q") || "").toLowerCase().trim().slice(0, 14);
     if (q.length < 2) return sendJson(res, 200, { list: [] });
     const list = [];
-    for (const u of users.values()) if (u.name.toLowerCase().includes(q)) { list.push({ name: u.name, level: (u.profile || {}).level || 1, title: (u.profile || {}).title || "" }); if (list.length >= 20) break; }
+    for (const u of users.values()) if (u.name.toLowerCase().includes(q)) { list.push({ name: u.name, level: (u.profile || {}).level || 1, title: (u.profile || {}).title || "", fav: (u.profile || {}).fav || "", col: (u.profile || {}).col || 0 }); if (list.length >= 20) break; }
     return sendJson(res, 200, { list });
   }
   if (route === "/api/user" && req.method === "GET") {
