@@ -12,9 +12,206 @@ const LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ";
 const rooms = new Map();                     // codice -> stanza
 
 const server = http.createServer((req, res) => {
+  if (req.url && req.url.startsWith("/api/")) { handleApi(req, res); return; }
   res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8", "Access-Control-Allow-Origin": "*" });
-  res.end("Mira Kart Online · stanze attive: " + rooms.size + "\n");
+  res.end("Mira Kart Online · stanze attive: " + rooms.size + " · account: " + users.size + "\n");
 });
+
+// ======================= ACCOUNT, CLASSIFICA, PROFILI E AMICI (API JSON) =======================
+// I dati stanno in un file JSON dentro DATA_DIR (predefinita ./data). Su Render gratis il disco si azzera a ogni
+// riavvio/aggiornamento: per tenere gli account serve un "Disk" di Render (piano a pagamento) montato su DATA_DIR,
+// oppure un database esterno. Le password non sono mai salvate: solo un hash scrypt con sale casuale.
+const fs = require("fs");
+const path = require("path");
+const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, "data");
+const DATA_FILE = path.join(DATA_DIR, "users.json");
+const users = new Map();           // id -> utente
+const byEmail = new Map();         // email minuscola -> id
+const byName = new Map();          // nome minuscolo -> id
+const sessions = new Map();        // sha256(token) -> id
+let saveTimer = null;
+
+function loadUsers() {
+  try {
+    const d = JSON.parse(fs.readFileSync(DATA_FILE, "utf8"));
+    for (const u of d.users || []) { users.set(u.id, u); byEmail.set(u.email, u.id); byName.set(u.name.toLowerCase(), u.id); }
+    for (const [h, id] of d.sessions || []) if (users.has(id)) sessions.set(h, id);
+  } catch (e) { /* primo avvio */ }
+}
+function saveUsers() {
+  if (saveTimer) return;
+  saveTimer = setTimeout(() => {
+    saveTimer = null;
+    try {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+      const tmp = DATA_FILE + ".tmp";
+      fs.writeFileSync(tmp, JSON.stringify({ users: [...users.values()], sessions: [...sessions.entries()] }));
+      fs.renameSync(tmp, DATA_FILE);
+    } catch (e) { console.error("salvataggio account non riuscito", e.message); }
+  }, 1500);
+}
+loadUsers();
+
+const hits = new Map();            // limite di richieste per indirizzo
+function limited(ip, kind, max, windowMs) {
+  const k = kind + "|" + ip, now = Date.now();
+  const a = (hits.get(k) || []).filter((t) => now - t < windowMs);
+  a.push(now);
+  hits.set(k, a);
+  return a.length > max;
+}
+setInterval(() => { const now = Date.now(); for (const [k, a] of hits) if (!a.some((t) => now - t < 600000)) hits.delete(k); }, 300000).unref();
+
+function sha(t) { return crypto.createHash("sha256").update(t).digest("hex"); }
+function hashPw(pw, salt) { return crypto.scryptSync(pw, salt, 64).toString("hex"); }
+function sendJson(res, code, obj) {
+  res.writeHead(code, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Headers": "Content-Type",
+    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    "Cache-Control": "no-store",
+  });
+  res.end(JSON.stringify(obj));
+}
+function cleanName(n) {
+  n = String(n || "").normalize("NFC").replace(/\s+/g, " ").trim();
+  if (n.length < 3 || n.length > 14) return null;
+  if (!/^[\p{L}\p{N} _.\-]+$/u.test(n)) return null;
+  return n;
+}
+const num = (v, lo, hi) => { v = Number(v); if (!Number.isFinite(v)) v = 0; return Math.max(lo, Math.min(hi, Math.round(v))); };
+const str = (v, n) => String(v == null ? "" : v).replace(/[\u0000-\u001f<>"\\]/g, "").slice(0, n);
+
+// Il profilo viene scritto dal gioco: lo ripulisco campo per campo (niente testo libero lungo).
+function cleanProfile(p) {
+  p = p && typeof p === "object" ? p : {};
+  const out = {
+    level: num(p.level, 1, 60), xp: num(p.xp, 0, 1e7), title: str(p.title, 40),
+    races: num(p.races, 0, 1e6), wins: num(p.wins, 0, 1e6), cups: num(p.cups, 0, 1e6), cupGold: num(p.cupGold, 0, 1e6),
+    deliveries: num(p.deliveries, 0, 1e6), rating: num(p.rating * 10, 0, 50) / 10, busRuns: num(p.busRuns, 0, 1e6), places: num(p.places, 0, 1e4),
+    ch: str(p.ch, 24), tr: str(p.tr, 24), liveries: num(p.liveries, 0, 50),
+    records: [], gp: [], skins: [], vehicles: [], chars: [],
+  };
+  for (const r of Array.isArray(p.records) ? p.records.slice(0, 60) : []) out.records.push({ t: str(r.t, 24), ms: num(r.ms, 0, 36000000) });
+  for (const g of Array.isArray(p.gp) ? p.gp.slice(0, 20) : []) out.gp.push({ c: str(g.c, 24), pts: num(g.pts, 0, 100000) });
+  for (const k of ["skins", "vehicles", "chars"]) for (const v of Array.isArray(p[k]) ? p[k].slice(0, 60) : []) out[k].push(str(v, 24));
+  return out;
+}
+function publicUser(u, withFriends) {
+  const o = { name: u.name, profile: u.profile || cleanProfile({}), seen: u.seen || 0 };
+  if (withFriends) o.friends = (u.friends || []).map((id) => users.get(id)).filter(Boolean).map((f) => ({ name: f.name, level: (f.profile || {}).level || 1, title: (f.profile || {}).title || "" }));
+  return o;
+}
+function authed(body) {
+  const t = String((body && body.token) || "");
+  if (t.length < 20) return null;
+  const id = sessions.get(sha(t));
+  return id ? users.get(id) : null;
+}
+
+function handleApi(req, res) {
+  if (req.method === "OPTIONS") { sendJson(res, 204, {}); return; }
+  const ip = String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "").split(",")[0].trim();
+  const url = new URL(req.url, "http://x");
+  const route = url.pathname;
+  let raw = "";
+  req.on("data", (d) => { raw += d; if (raw.length > 40000) req.destroy(); });
+  req.on("end", () => {
+    let body = {};
+    if (req.method === "POST") { try { body = JSON.parse(raw || "{}"); } catch (e) { sendJson(res, 400, { error: "json" }); return; } }
+    try { route_(req, res, ip, url, route, body); } catch (e) { console.error(e); sendJson(res, 500, { error: "server" }); }
+  });
+}
+
+function route_(req, res, ip, url, route, body) {
+  if (route === "/api/register" && req.method === "POST") {
+    if (limited(ip, "reg", 6, 3600000)) return sendJson(res, 429, { error: "troppi" });
+    const email = str(body.email, 120).trim().toLowerCase();
+    const name = cleanName(body.name);
+    const pw = String(body.password || "");
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]{2,}$/.test(email)) return sendJson(res, 400, { error: "email" });
+    if (pw.length < 8 || pw.length > 100) return sendJson(res, 400, { error: "password" });
+    if (!name) return sendJson(res, 400, { error: "nome" });
+    if (byEmail.has(email)) return sendJson(res, 409, { error: "email_usata" });
+    if (byName.has(name.toLowerCase())) return sendJson(res, 409, { error: "nome_usato" });
+    const salt = crypto.randomBytes(16).toString("hex");
+    const u = { id: crypto.randomBytes(8).toString("hex"), email, name, salt, hash: hashPw(pw, salt), created: Date.now(), seen: Date.now(), profile: cleanProfile(body.profile), friends: [] };
+    users.set(u.id, u); byEmail.set(email, u.id); byName.set(name.toLowerCase(), u.id);
+    const token = crypto.randomBytes(24).toString("hex");
+    sessions.set(sha(token), u.id);
+    saveUsers();
+    return sendJson(res, 200, { token, me: publicUser(u, true) });
+  }
+  if (route === "/api/login" && req.method === "POST") {
+    if (limited(ip, "login", 12, 600000)) return sendJson(res, 429, { error: "troppi" });
+    const email = str(body.email, 120).trim().toLowerCase();
+    const u = users.get(byEmail.get(email));
+    const pw = String(body.password || "");
+    // confronto sempre eseguito (anche con utente inesistente) per non rivelare quali email esistono
+    const salt = u ? u.salt : "00";
+    const h = Buffer.from(hashPw(pw, salt), "hex");
+    const ok = u && crypto.timingSafeEqual(h, Buffer.from(u.hash, "hex"));
+    if (!ok) return sendJson(res, 401, { error: "credenziali" });
+    const token = crypto.randomBytes(24).toString("hex");
+    sessions.set(sha(token), u.id);
+    u.seen = Date.now();
+    saveUsers();
+    return sendJson(res, 200, { token, me: publicUser(u, true) });
+  }
+  if (route === "/api/logout" && req.method === "POST") {
+    const t = String(body.token || "");
+    if (t) sessions.delete(sha(t));
+    saveUsers();
+    return sendJson(res, 200, { ok: true });
+  }
+  if (route === "/api/me" && req.method === "POST") {
+    const u = authed(body);
+    if (!u) return sendJson(res, 401, { error: "sessione" });
+    return sendJson(res, 200, { me: publicUser(u, true) });
+  }
+  if (route === "/api/profile" && req.method === "POST") {
+    const u = authed(body);
+    if (!u) return sendJson(res, 401, { error: "sessione" });
+    if (limited(ip, "prof", 60, 600000)) return sendJson(res, 429, { error: "troppi" });
+    u.profile = cleanProfile(body.profile);
+    u.seen = Date.now();
+    saveUsers();
+    return sendJson(res, 200, { ok: true });
+  }
+  if (route === "/api/friend" && req.method === "POST") {
+    const u = authed(body);
+    if (!u) return sendJson(res, 401, { error: "sessione" });
+    const f = users.get(byName.get(String(body.name || "").toLowerCase()));
+    if (!f || f.id === u.id) return sendJson(res, 404, { error: "non_trovato" });
+    u.friends = u.friends || [];
+    const i = u.friends.indexOf(f.id);
+    if (body.add && i < 0) { if (u.friends.length >= 100) return sendJson(res, 400, { error: "troppi_amici" }); u.friends.push(f.id); }
+    if (!body.add && i >= 0) u.friends.splice(i, 1);
+    saveUsers();
+    return sendJson(res, 200, { me: publicUser(u, true) });
+  }
+  if (route === "/api/leaderboard" && req.method === "GET") {
+    const by = url.searchParams.get("by") || "level";
+    const key = { level: (p) => p.level * 1e7 + p.xp, wins: (p) => p.wins, deliveries: (p) => p.deliveries, bus: (p) => p.busRuns, cups: (p) => p.cupGold }[by] || ((p) => p.level * 1e7 + p.xp);
+    const list = [...users.values()].map((u) => ({ name: u.name, profile: u.profile || cleanProfile({}) }));
+    list.sort((a, b) => key(b.profile) - key(a.profile));
+    return sendJson(res, 200, { list: list.slice(0, 50).map((x) => ({ name: x.name, level: x.profile.level, title: x.profile.title, xp: x.profile.xp, wins: x.profile.wins, deliveries: x.profile.deliveries, busRuns: x.profile.busRuns, cupGold: x.profile.cupGold })) });
+  }
+  if (route === "/api/search" && req.method === "GET") {
+    const q = String(url.searchParams.get("q") || "").toLowerCase().trim().slice(0, 14);
+    if (q.length < 2) return sendJson(res, 200, { list: [] });
+    const list = [];
+    for (const u of users.values()) if (u.name.toLowerCase().includes(q)) { list.push({ name: u.name, level: (u.profile || {}).level || 1, title: (u.profile || {}).title || "" }); if (list.length >= 20) break; }
+    return sendJson(res, 200, { list });
+  }
+  if (route === "/api/user" && req.method === "GET") {
+    const u = users.get(byName.get(String(url.searchParams.get("name") || "").toLowerCase()));
+    if (!u) return sendJson(res, 404, { error: "non_trovato" });
+    return sendJson(res, 200, { user: publicUser(u, false) });
+  }
+  sendJson(res, 404, { error: "non_trovato" });
+}
 
 // ---------- WebSocket (RFC 6455, solo testo) ----------
 server.on("upgrade", (req, socket) => {
