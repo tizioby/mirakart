@@ -146,12 +146,13 @@ function onMessage(c, m) {
       if (r.players.size < MIN_PLAYERS) { send(c, { t: "err", e: "few" }); return; }
       if (!r.track) { send(c, { t: "err", e: "notrack" }); return; }
       r.phase = "loading";
-      for (const p of r.players.values()) { p.ready = false; p.set = false; p.fin = false; p.ch = ""; p.tr = ""; }
+      for (const p of r.players.values()) { p.ready = false; p.set = false; p.fin = false; p.ch = ""; p.tr = ""; p.cu = ""; p.hd = ""; }
       broadcast(r, { t: "load", region: r.region, track: r.track, laps: r.laps, players: players(r).map((p) => ({ id: p.id, name: p.name })) });
       break;
     case "ready":
       if (r.phase !== "loading") return;
       c.ready = true; c.ch = String(m.ch || "").slice(0, 40); c.tr = String(m.tr || "").slice(0, 40); c.sk = m.sk | 0;
+      c.cu = String(m.cu || "").slice(0, 160);     // aspetto del veicolo (vernice, neon, alettone...)
       checkReady(r);
       break;
     case "set":
@@ -163,6 +164,22 @@ function onMessage(c, m) {
       if (r.phase !== "racing") return;
       m.id = c.id;
       broadcastRaw(r, m, c);
+      break;
+    }
+    case "hd": {    // clacson registrato (audio compresso in base64): lo ricevono gli altri, una volta per partita
+      if (r.phase === "lobby") return;
+      const hd = String(m.hd || "");
+      if (hd.length < 100 || hd.length > 48000 || !/^[A-Za-z0-9+/=]+$/.test(hd)) return;
+      c.hd = hd;
+      broadcast(r, { t: "hd", id: c.id, hd }, c);
+      break;
+    }
+    case "hn": {    // clacson suonato
+      if (r.phase !== "racing") return;
+      const now = Date.now();
+      if (c.lastHonk && now - c.lastHonk < 400) return;
+      c.lastHonk = now;
+      broadcast(r, { t: "hn", id: c.id, fl: m.fl | 0 }, c);
       break;
     }
     case "it": {    // oggetto usato: lo vedono tutti
@@ -200,7 +217,7 @@ function checkReady(r) {
   if (r.phase !== "loading") return;
   for (const p of r.players.values()) if (!p.ready) return;
   r.phase = "setup";
-  broadcast(r, { t: "roster", players: players(r).map((p) => ({ id: p.id, name: p.name, ch: p.ch, tr: p.tr, sk: p.sk | 0 })) });
+  broadcast(r, { t: "roster", players: players(r).map((p) => ({ id: p.id, name: p.name, ch: p.ch, tr: p.tr, sk: p.sk | 0, cu: p.cu || "" })) });
 }
 function checkSet(r) {
   if (r.phase !== "setup") return;
