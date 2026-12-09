@@ -182,6 +182,16 @@ function onMessage(c, m) {
       broadcast(r, { t: "hn", id: c.id, fl: m.fl | 0 }, c);
       break;
     }
+    case "qc": {    // chat rapida: solo il numero di una frase già pronta
+      if (r.phase !== "racing") return;
+      const n = m.fl | 0;
+      if (n < 0 || n > 31) return;
+      const now = Date.now();
+      if (c.lastChat && now - c.lastChat < 1500) return;
+      c.lastChat = now;
+      broadcast(r, { t: "qc", id: c.id, fl: n }, c);
+      break;
+    }
     case "it": {    // oggetto usato: lo vedono tutti
       if (r.phase !== "racing") return;
       broadcast(r, { t: "it", id: c.id, fl: m.fl | 0 }, c);
